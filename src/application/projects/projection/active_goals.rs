@@ -72,18 +72,23 @@ impl ActiveGoalIndex {
         refine_dir.join(ACTIVE_GOALS_FILE)
     }
 
-    /// Whether a Goal in this status still affects scheduling.
+    /// Whether this Goal still affects scheduling.
     ///
     /// Mirrors the eligibility rules exactly: Review, Done, and Cancelled
     /// release a Feature's ordering queue and are not schedulable, so nothing
-    /// the scheduler computes can depend on them. Backlog and Failed do still
-    /// hold their Feature's queue, so both remain resident despite not being
-    /// directly runnable.
-    pub fn holds_scheduler_attention(status: &GoalStatus) -> bool {
-        !matches!(
-            status,
-            GoalStatus::Review | GoalStatus::Done | GoalStatus::Cancelled
-        )
+    /// the scheduler computes can depend on them. Backlog still holds its
+    /// Feature's queue, so it remains resident despite not being directly
+    /// runnable. Failed is neither runnable nor a priority barrier; its only
+    /// scheduling effect is holding a Feature's queue, so it stays resident
+    /// only while it occupies a position in one. Without that distinction,
+    /// every standalone Failed Goal a long-lived project ever produced would
+    /// be re-read by each admission pass.
+    pub fn holds_scheduler_attention(goal: &GoalIndexProjection) -> bool {
+        match goal.status {
+            GoalStatus::Review | GoalStatus::Done | GoalStatus::Cancelled => false,
+            GoalStatus::Failed => goal.feature_id.is_some() && goal.feature_order.is_some(),
+            _ => true,
+        }
     }
 
     fn pending_work(goal: &serde_json::Value) -> bool {
@@ -233,7 +238,7 @@ impl ActiveGoalIndex {
                     continue;
                 }
             };
-            if Self::holds_scheduler_attention(&projection.goal.status)
+            if Self::holds_scheduler_attention(&projection.goal)
                 || source.as_ref().is_ok_and(Self::pending_work)
             {
                 goals.insert(projection.goal.id.clone(), projection.goal);
@@ -306,7 +311,7 @@ impl ActiveGoalIndex {
             .and_then(|value| store.project_goal_value(goal_path, value))
         {
             Ok(Some(projection))
-                if Self::holds_scheduler_attention(&projection.goal.status)
+                if Self::holds_scheduler_attention(&projection.goal)
                     || source.as_ref().is_ok_and(Self::pending_work) =>
             {
                 ActiveGoalRecord {
@@ -423,8 +428,10 @@ mod tests {
 
     // Scheduling never depends on a Goal past Review, so the index that feeds it
     // is bounded by work in flight rather than by everything the project has
-    // ever contained. Backlog and Failed stay resident because they still hold
-    // their Feature's ordering queue even though neither is directly runnable.
+    // ever contained. Backlog stays resident because it still holds its
+    // Feature's ordering queue even though it is not directly runnable. Failed
+    // stays resident only while it holds a Feature position; a standalone
+    // Failed Goal influences nothing the scheduler computes.
     #[test]
     fn the_index_holds_only_goals_that_still_affect_scheduling() {
         let refine_dir = unique_temp_dir("active-index-membership").join(".refine");
@@ -440,6 +447,12 @@ mod tests {
         ] {
             write_goal(&refine_dir, id, status);
         }
+        let ordered = write_goal(&refine_dir, "GOALFAILFEA", "failed");
+        fs::write(
+            &ordered,
+            r#"{"id":"GOALFAILFEA","name":"GOALFAILFEA","status":"failed","rounds":[],"feature_id":"FEATURE0001","feature_order":1}"#,
+        )
+        .unwrap();
 
         let index = ActiveGoalIndex::load_or_rebuild(&refine_dir).unwrap();
 
@@ -452,7 +465,7 @@ mod tests {
             ids,
             vec![
                 "GOALBACKLOG",
-                "GOALFAILED0",
+                "GOALFAILFEA",
                 "GOALPROGRES",
                 "GOALREADYME",
                 "GOALTODO000",
