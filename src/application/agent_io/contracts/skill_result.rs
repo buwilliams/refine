@@ -385,8 +385,11 @@ expects VARCHAR(1). The fix transforms booleans to single characters ('Y'/'N').
   "summary": "Checkbox transformation prevents VARCHAR(1) truncation error"
 }
 ```"#;
-        let result = decode_result(output, "i", "b", "governance", true)
-            .unwrap_or_else(|error| panic!("failed to parse governance output with string-wrapped boolean in prose: {error}"));
+        let result = decode_result(output, "i", "b", "governance", true).unwrap_or_else(|error| {
+            panic!(
+                "failed to parse governance output with string-wrapped boolean in prose: {error}"
+            )
+        });
         assert_eq!(result.outcome, "success");
         assert!(result.summary.contains("Checkbox transformation"));
     }

@@ -324,6 +324,26 @@ fn fenced_contents(output: &str) -> Vec<&str> {
     contents
 }
 
+/// Whether a stringified value, after peeling any further string layers,
+/// decodes to an Object or Array. Each layer strictly shrinks the text, so the
+/// loop terminates.
+fn stringified_structure(encoded: &str) -> bool {
+    let mut current = match serde_json::from_str::<Value>(encoded) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    loop {
+        match current {
+            Value::Object(_) | Value::Array(_) => return true,
+            Value::String(inner) => match serde_json::from_str::<Value>(&inner) {
+                Ok(value) => current = value,
+                Err(_) => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
 /// Standalone objects, arrays, and stringified JSON in document order. A valid
 /// span owns its nested content, including JSON-like strings. An
 /// opener that never balances, closes mismatched, or spans text that is not
@@ -339,13 +359,12 @@ fn standalone_json_spans(output: &str) -> Vec<&str> {
             if let Some(end) = quoted_span_end(output, start) {
                 let span = &output[start..end];
                 if let Ok(Value::String(encoded)) = serde_json::from_str(span) {
-                    // Only accept string-wrapped JSON if it unwraps to an Object or Array.
-                    // String-wrapped primitives (numbers, booleans, null, or plain strings)
-                    // in prose should not compete with structured completion reports.
-                    if let Ok(inner) = serde_json::from_str::<Value>(&encoded) {
-                        if matches!(inner, Value::Object(_) | Value::Array(_)) {
-                            spans.push(span);
-                        }
+                    // Only accept string-wrapped JSON whose layers bottom out in an
+                    // Object or Array. String-wrapped primitives in prose, such as
+                    // `"false"`, must not compete with the structured report; nested
+                    // stringification stays a candidate so layer bounds still apply.
+                    if stringified_structure(&encoded) {
+                        spans.push(span);
                     }
                     // A complete quoted string owns every brace within it.
                     search_from = end;
